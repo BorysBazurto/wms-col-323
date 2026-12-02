@@ -10,19 +10,25 @@ Sistema de gestión de almacén (WMS) de Soñarimport S.A., en migración desde 
 
 ## Estado del proyecto
 
-🚧 En migración activa.
+🚧 En migración activa (rama `firebase-migration`).
 
 - [x] Repositorio conectado y accesible
-- [ ] Código original extraído a `legacy/`
-- [ ] Proyecto de Firebase creado (Auth + Firestore)
-- [ ] App adaptada para usar Firestore + login
-- [ ] Datos existentes migrados
+- [x] Código original extraído a `legacy/`
+- [x] Proyecto de Firebase creado (Auth + Firestore)
+- [x] App adaptada para usar Firestore + login (pendiente de pruebas con usuarios reales)
+- [ ] Datos existentes migrados (no aplica todavía: la app parte de una base Firestore vacía)
 - [ ] Desplegado en GitHub Pages y probado con varios usuarios/roles
 
 ## Estructura
 
 - `legacy/` — Copia de referencia del HTML original del artifact "Col 3:23" (no se despliega tal cual; es solo insumo para la migración).
-- *(próximamente)* `index.html`, `css/`, `js/`, `firebase-config.js` — la app ya adaptada.
+- `index.html` — la app, en la raíz del repo para que GitHub Pages la sirva directo desde `main`.
+- `css/styles.css` — todos los estilos (antes estaban en varios `<style>` dentro del HTML).
+- `js/firebase-config.js` — configuración e inicialización de Firebase (valores públicos de cliente).
+- `js/auth-shim.js` — login, control de acceso por rol, y la capa de compatibilidad que conecta `legacy-app.js` con Firebase Auth/Firestore sin tocar su lógica.
+- `js/legacy-app.js` — la lógica original de la app (extraída casi sin cambios del artifact).
+- `img/` — `bienvenida.jpg` todavía falta por subir (ver el comentario TODO junto al splash en `index.html`).
+- `firestore.rules` — reglas de seguridad de Firestore (control de acceso por rol).
 
 ## Seguridad
 
