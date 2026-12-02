@@ -1,0 +1,223 @@
+rules_version = '2';
+
+// =============================================================================
+// Reglas de seguridad de Firestore — WMS Col 3:23 (Soñarimport S.A.)
+// =============================================================================
+// Cómo leer este archivo: cada "match" controla el acceso a una colección (o a
+// un documento específico dentro de ella). "allow read" cubre tanto traer un
+// documento puntual (get) como listar/escuchar en tiempo real (list/onSnapshot).
+// "allow write" cubre crear, modificar y borrar, salvo que se indique lo
+// contrario con "allow create/update/delete" por separado.
+//
+// Modelo de roles: el rol de cada usuario autenticado vive en un único
+// documento config/roles, con la forma {"u": {"<uid>": "<rol>"}}. Los roles
+// posibles son: admin, sup (supervisor), pick (picker), ga (gerente
+// administrativo), gg (gerente general). Un usuario autenticado que no
+// aparece ahí NO tiene rol (la app se lo indica y no le muestra nada más).
+//
+// IMPORTANTE — primer administrador: como solo un "admin" puede escribir
+// config/roles, y al principio esa colección está vacía, alguien tiene que
+// crear el primer registro admin a mano la primera vez, directamente en la
+// consola de Firebase (Firestore Database → Datos), fuera del alcance de
+// estas reglas (la consola usa permisos de proyecto de Google, no estas
+// reglas). Después de eso, ese administrador ya puede usar la pantalla
+// "Gestión → Usuarios y roles" de la app para asignar el resto de roles.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Funciones auxiliares -------------------------------------------------
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Lee el mapa uid → rol desde config/roles. Cualquier usuario autenticado
+    // puede leer ese documento (es necesario para que la app sepa si la
+    // persona tiene rol o no apenas inicia sesión); solo se usa aquí para
+    // calcular permisos de escritura en el resto de colecciones.
+    function misRoles() {
+      return get(/databases/$(database)/documents/config/roles).data.u;
+    }
+
+    function miRol() {
+      return signedIn() ? misRoles()[request.auth.uid] : null;
+    }
+
+    function esAdmin() { return signedIn() && miRol() == 'admin'; }
+    function esSup() { return signedIn() && miRol() == 'sup'; }
+    function esGerente() { return signedIn() && (miRol() == 'ga' || miRol() == 'gg'); }
+    function esPicker() { return signedIn() && miRol() == 'pick'; }
+
+    // Roles "reales" (ven paneles de Gestión): admin, supervisor y gerentes.
+    function esReal() { return esAdmin() || esSup() || esGerente(); }
+
+    // Cualquier cuenta con un rol asignado (de los 5 válidos). Un usuario
+    // autenticado SIN rol todavía no cumple esto en ninguna colección
+    // operativa (solo puede leer config/roles y escribir sus propios
+    // documentos de presencia/perfil, ver más abajo).
+    function tieneRol() { return esAdmin() || esSup() || esGerente() || esPicker(); }
+
+    // Operativo: puede escribir día a día (picker, supervisor o admin).
+    // Los gerentes (ga/gg) son de solo lectura en toda la app operativa,
+    // confirmado en el código original (aplicarRol(): RO = gerente && !admin).
+    function puedeOperar() { return esAdmin() || esSup() || esPicker(); }
+
+    // Supervisión: solo supervisor o admin (los gerentes NO escriben aquí).
+    function puedeSupervisar() { return esAdmin() || esSup(); }
+
+    // --- config/* --------------------------------------------------------------
+    // Un solo documento (config/roles) guarda los roles; el resto son
+    // parámetros compartidos de la operación (layout de racks, maestro de
+    // productos/medidas, ciclo de conteo, histórico de KPI, lista de pickers,
+    // prefijos de transferencia, modo "salida en vivo" de la bitácora, y el
+    // mapeo de lote genérico). Todos se leen en todas las vistas, así que la
+    // lectura es amplia; la escritura es de administrador, EXCEPTO ciclo y
+    // kpi, que el código deja manejar también al supervisor (es quien
+    // inicia/cierra la toma de inventarios desde la pantalla de Inventarios).
+    match /config/{docId} {
+      allow read: if signedIn();
+      // "roles" queda fuera a propósito: lo controla por completo el match
+      // más específico de abajo (si no lo excluyéramos aquí, como las
+      // reglas de Firestore se combinan con "o" entre matches que aplican a
+      // la misma ruta, esta regla más permisiva terminaría dejando pasar
+      // escrituras que no cumplen la validación de forma de config/roles).
+      allow write: if docId != 'roles' && (
+        esAdmin()
+        || (docId == 'ciclo' && puedeSupervisar())
+        || (docId == 'kpi' && puedeSupervisar())
+      );
+    }
+
+    // config/roles en particular: además de exigir administrador, validamos
+    // la forma mínima del documento para evitar corromperlo por accidente
+    // desde la consola de desarrollador del navegador.
+    match /config/roles {
+      allow read: if signedIn();
+      allow write: if esAdmin()
+        && request.resource.data.keys().hasOnly(['u'])
+        && request.resource.data.u is map;
+    }
+
+    // --- Operación de almacén: picking, packing, conteo, stock, mínimos ------
+    // Lectura: cualquier cuenta con rol (incluye gerentes, de solo lectura).
+    // Escritura: picker + supervisor + admin. Los gerentes nunca escriben.
+    match /picking/{id} {
+      allow read: if tieneRol();
+      allow write: if puedeOperar();
+    }
+    match /packing/{id} {
+      allow read: if tieneRol();
+      allow write: if puedeOperar();
+    }
+    match /conteo/{id} {
+      allow read: if tieneRol();
+      allow write: if puedeOperar();
+    }
+    match /stock/{id} {
+      allow read: if tieneRol();
+      // Ojo: un picker SÍ modifica stock directamente (al despachar una línea
+      // de picking se descuenta la ubicación de origen vía mut()/apply()),
+      // no solo el supervisor desde "Movimientos". Confirmado en el código.
+      allow write: if puedeOperar();
+    }
+    match /minimos/{id} {
+      allow read: if tieneRol();
+      // Solo supervisor/admin definen mínimos de reabastecimiento (gating ED
+      // en el código: CAN && SUP).
+      allow write: if puedeSupervisar();
+    }
+
+    // --- Fotos de producto ------------------------------------------------------
+    // "fotos" guarda la imagen (base64) por código; "fotoi" es el índice de
+    // qué códigos ya tienen foto. Cualquier rol con permiso de operar puede
+    // tomar/actualizar una foto (gating CAN en el código, que incluye picker).
+    match /fotos/{id} {
+      allow read: if tieneRol();
+      allow write: if puedeOperar();
+    }
+    match /fotoi/{id} {
+      allow read: if tieneRol();
+      allow write: if puedeOperar();
+    }
+
+    // --- Recepción de mercadería (avisos/ASN) -----------------------------------
+    // Solo lo ven los roles "reales" (la pestaña Recepción está oculta para
+    // picker). La escritura la hace el supervisor o el administrador
+    // (gating ED en el código): un picker no participa en esta pantalla.
+    match /recep/{id} {
+      allow read: if esReal();
+      allow write: if puedeSupervisar();
+    }
+
+    // --- Despacho a transporte: ruta, transportes, hojas; y gastos (horas) -----
+    // Lectura: roles "reales" (admin, supervisor y gerentes) — confirmado en
+    // el código: window.subAdm() se suscribe a estas colecciones para
+    // cualquier rol con REAL=true, no solo para el administrador. Escritura:
+    // solo supervisor/admin (los gerentes son de solo lectura).
+    match /ruta/{id} {
+      allow read: if esReal();
+      allow write: if puedeSupervisar();
+    }
+    match /transportes/{id} {
+      allow read: if esReal();
+      allow write: if puedeSupervisar();
+    }
+    match /hojas/{id} {
+      allow read: if esReal();
+      allow write: if puedeSupervisar();
+    }
+    match /horas/{id} {
+      allow read: if esReal();
+      allow write: if puedeSupervisar();
+    }
+
+    // --- presencia (estado "en línea" para Gestión → Usuarios y roles) --------
+    // Cada quien SOLO puede escribir su propio documento (el id del
+    // documento es su uid), y puede hacerlo desde el momento en que inicia
+    // sesión, AUNQUE TODAVÍA NO TENGA ROL asignado: así el administrador
+    // puede ver que una cuenta nueva ya existe (y su uid) en la pantalla de
+    // Gestión, y asignarle un rol sin tener que ir a buscarlo a la consola de
+    // Firebase Authentication. La lectura (para ver "quién está en línea")
+    // es solo para roles "reales" (admin/supervisor/gerentes), igual que en
+    // el código original.
+    match /presencia/{uid} {
+      allow read: if esReal();
+      allow write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // --- usuarios (nueva; reemplaza a user.profiles() de la plataforma vieja) -
+    // Antes, la plataforma de artifacts resolvía el nombre de cada
+    // colaborador con user.profiles(ids). Firebase Auth no permite eso desde
+    // el cliente, así que cada quien guarda su propio nombre/correo aquí al
+    // iniciar sesión, y cualquier cuenta autenticada puede leer esta
+    // colección para mostrar nombres en bitácora/reportes. No contiene datos
+    // sensibles (solo correo y nombre para mostrar).
+    match /usuarios/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // --- Bitácora (log) ----------------------------------------------------------
+    // Es un registro encadenado (hash) de auditoría: cualquier acción de
+    // escritura de picker/supervisor/admin genera automáticamente una
+    // entrada nueva (ver logm()/wrapDb() en legacy-app.js), por eso "create"
+    // es amplio. Pero MODIFICAR o BORRAR una entrada ya escrita solo lo
+    // puede hacer el administrador (y el código además se lo impide a sí
+    // mismo una vez activado el modo "salida en vivo", vía config/modo).
+    // Los pickers no leen la bitácora (no tienen acceso a "Gestión"), pero
+    // sí generan entradas al operar (create). Los gerentes sí pueden leerla
+    // (ven "Gestión", de solo lectura) aunque nunca escriben en ella.
+    match /log/{id} {
+      allow read: if esReal();
+      allow create: if puedeOperar();
+      allow update, delete: if esAdmin();
+    }
+
+    // Cualquier otra colección o documento no contemplado arriba queda
+    // denegado por defecto (comportamiento estándar de Firestore en modo
+    // producción): a propósito NO hay una regla comodín al final de este
+    // archivo que abra todo lo demás.
+  }
+}
