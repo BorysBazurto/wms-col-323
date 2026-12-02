@@ -50,6 +50,16 @@ service cloud.firestore {
     function esGerente() { return signedIn() && (miRol() == 'ga' || miRol() == 'gg'); }
     function esPicker() { return signedIn() && miRol() == 'pick'; }
 
+    // ¿Está activa la "salida en vivo" de la bitácora? (config/modo.live).
+    // Se usa exists() antes de get(...).data para no fallar si ese
+    // documento todavía no existe (antes de activarla nunca, nadie la ha
+    // creado) — && hace cortocircuito, así que get() nunca se evalúa si el
+    // documento no existe.
+    function modoVivo() {
+      return exists(/databases/$(database)/documents/config/modo)
+        && get(/databases/$(database)/documents/config/modo).data.live == true;
+    }
+
     // Roles "reales" (ven paneles de Gestión): admin, supervisor y gerentes.
     function esReal() { return esAdmin() || esSup() || esGerente(); }
 
@@ -72,27 +82,44 @@ service cloud.firestore {
     // parámetros compartidos de la operación (layout de racks, maestro de
     // productos/medidas, ciclo de conteo, histórico de KPI, lista de pickers,
     // prefijos de transferencia, modo "salida en vivo" de la bitácora, y el
-    // mapeo de lote genérico). Todos se leen en todas las vistas, así que la
-    // lectura es amplia; la escritura es de administrador, EXCEPTO ciclo y
-    // kpi, que el código deja manejar también al supervisor (es quien
-    // inicia/cierra la toma de inventarios desde la pantalla de Inventarios).
+    // mapeo de lote genérico). Se leen en todas las vistas de la app, pero
+    // SOLO para cuentas con un rol ya asignado (tieneRol()): el SDK de
+    // Firebase Auth no tiene forma de bloquear el autorregistro público
+    // (cualquiera con la apiKey del proyecto, que es pública por diseño,
+    // puede crear una cuenta nueva), así que una cuenta recién autoregistrada
+    // y sin rol NO debe poder leer datos del negocio (layout, maestro de
+    // productos, KPIs, etc.) aunque ya esté "autenticada". La escritura es de
+    // administrador, EXCEPTO ciclo y kpi, que el código deja manejar también
+    // al supervisor (es quien inicia/cierra la toma de inventarios desde la
+    // pantalla de Inventarios).
     match /config/{docId} {
-      allow read: if signedIn();
+      allow read: if tieneRol();
       // "roles" queda fuera a propósito: lo controla por completo el match
       // más específico de abajo (si no lo excluyéramos aquí, como las
       // reglas de Firestore se combinan con "o" entre matches que aplican a
       // la misma ruta, esta regla más permisiva terminaría dejando pasar
       // escrituras que no cumplen la validación de forma de config/roles).
-      allow write: if docId != 'roles' && (
+      // "modo" (config/modo.live) tampoco se puede revertir una vez activado
+      // (igual que guard() se lo impide a sí mismo en legacy-app.js): una
+      // vez true, ni el administrador puede volver a escribir ese documento.
+      // get() lee el estado YA GUARDADO (antes de esta escritura), así que
+      // la primera activación (live:false→true) sigue permitida.
+      allow write: if docId != 'roles' && !(docId == 'modo' && modoVivo()) && (
         esAdmin()
         || (docId == 'ciclo' && puedeSupervisar())
         || (docId == 'kpi' && puedeSupervisar())
       );
     }
 
-    // config/roles en particular: además de exigir administrador, validamos
-    // la forma mínima del documento para evitar corromperlo por accidente
-    // desde la consola de desarrollador del navegador.
+    // config/roles en particular SÍ debe poder leerla cualquier cuenta
+    // autenticada, tenga o no rol todavía (tieneRol() no sirve aquí: es
+    // precisamente la forma en que el cliente descubre si tiene rol o no, y
+    // sin esto la pantalla de "no tienes rol asignado" nunca podría mostrarse
+    // a una cuenta nueva). No es un riesgo: el documento solo tiene un mapa
+    // uid → código de rol, sin nombres ni correos. Además de exigir
+    // administrador para escribirla, validamos su forma mínima para evitar
+    // corromperla por accidente desde la consola de desarrollador del
+    // navegador.
     match /config/roles {
       allow read: if signedIn();
       allow write: if esAdmin()
@@ -191,11 +218,16 @@ service cloud.firestore {
     // Antes, la plataforma de artifacts resolvía el nombre de cada
     // colaborador con user.profiles(ids). Firebase Auth no permite eso desde
     // el cliente, así que cada quien guarda su propio nombre/correo aquí al
-    // iniciar sesión, y cualquier cuenta autenticada puede leer esta
-    // colección para mostrar nombres en bitácora/reportes. No contiene datos
-    // sensibles (solo correo y nombre para mostrar).
+    // iniciar sesión, y las cuentas CON ROL pueden leer esta colección para
+    // mostrar nombres en bitácora/reportes. Cualquier cuenta autenticada
+    // (tenga rol o no) puede leer y escribir SU PROPIO documento: eso es lo
+    // que le permite autorregistrarse apenas inicia sesión, incluso antes de
+    // que el administrador le asigne un rol (así puede aparecer, con nombre,
+    // en Gestión → Usuarios y roles). Pero una cuenta autoregistrada sin rol
+    // NO puede leer los documentos de los DEMÁS (sería un directorio de
+    // nombres y correos del personal real).
     match /usuarios/{uid} {
-      allow read: if signedIn();
+      allow read: if (signedIn() && request.auth.uid == uid) || tieneRol();
       allow write: if signedIn() && request.auth.uid == uid;
     }
 
@@ -204,15 +236,20 @@ service cloud.firestore {
     // escritura de picker/supervisor/admin genera automáticamente una
     // entrada nueva (ver logm()/wrapDb() en legacy-app.js), por eso "create"
     // es amplio. Pero MODIFICAR o BORRAR una entrada ya escrita solo lo
-    // puede hacer el administrador (y el código además se lo impide a sí
-    // mismo una vez activado el modo "salida en vivo", vía config/modo).
+    // puede hacer el administrador, y SOLO mientras no se haya activado el
+    // modo "salida en vivo" (config/modo.live, ver modoVivo() arriba): una
+    // vez activado, la app promete que ni siquiera el dueño puede tocar la
+    // bitácora, y antes esa promesa solo la hacía cumplir el propio cliente
+    // (guard() en legacy-app.js) — una sesión de administrador comprometida,
+    // o alguien llamando a Firestore directo desde las herramientas de
+    // desarrollador, podía saltársela. Ahora queda reforzada aquí también.
     // Los pickers no leen la bitácora (no tienen acceso a "Gestión"), pero
     // sí generan entradas al operar (create). Los gerentes sí pueden leerla
     // (ven "Gestión", de solo lectura) aunque nunca escriben en ella.
     match /log/{id} {
       allow read: if esReal();
       allow create: if puedeOperar();
-      allow update, delete: if esAdmin();
+      allow update, delete: if esAdmin() && !modoVivo();
     }
 
     // Cualquier otra colección o documento no contemplado arriba queda
