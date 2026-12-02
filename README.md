@@ -10,13 +10,15 @@ Sistema de gestión de almacén (WMS) de Soñarimport S.A., en migración desde 
 
 ## Estado del proyecto
 
-🚧 En migración activa (rama `firebase-migration`).
+🚧 En migración activa (ya en `main`).
 
 - [x] Repositorio conectado y accesible
 - [x] Código original extraído a `legacy/`
 - [x] Proyecto de Firebase creado (Auth + Firestore)
-- [x] App adaptada para usar Firestore + login (pendiente de pruebas con usuarios reales)
-- [ ] Datos existentes migrados (no aplica todavía: la app parte de una base Firestore vacía)
+- [x] App adaptada para usar Firestore + login
+- [x] Reglas de seguridad revisadas (revisión independiente + correcciones aplicadas)
+- [ ] Primer usuario admin creado a mano en Firebase (bootstrap, ver `firestore.rules`)
+- [ ] Datos existentes migrados (pendiente de decidir alcance)
 - [ ] Desplegado en GitHub Pages y probado con varios usuarios/roles
 
 ## Estructura
