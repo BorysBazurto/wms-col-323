@@ -1,0 +1,10 @@
+Falta subir aquí el archivo bienvenida.jpg (foto de fondo del splash inicial).
+
+No se pudo recuperar el binario original al migrar desde el artifact de Claude
+(las herramientas de lectura del artifact son de solo texto una vez que tuvo
+colaboradores externos). Mientras no se suba, index.html usa automáticamente
+el respaldo (--ph, una foto de almacén en base64 dentro de css/styles.css),
+así que la app funciona igual, solo que con esa imagen de respaldo.
+
+Borys: sube aquí un archivo llamado exactamente "bienvenida.jpg" para
+reemplazar el respaldo.
