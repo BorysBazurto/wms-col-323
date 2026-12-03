@@ -14,6 +14,7 @@ import { auth, firestore } from "./firebase-config.js";
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
@@ -239,6 +240,36 @@ if (loginForm) {
       if (err) err.textContent = loginErrorMessage(e2);
     }).finally(function () {
       if (btn) btn.disabled = false;
+    });
+  });
+}
+
+// Autoservicio de "olvidé mi contraseña": usa el correo ya escrito arriba y
+// manda el enlace de restablecimiento propio de Firebase (pantalla y correo
+// gestionados por Firebase, no por esta app). A propósito mostramos el MISMO
+// mensaje exista o no una cuenta con ese correo, para no revelar qué correos
+// están registrados; solo distinguimos un correo con formato inválido, que
+// no filtra esa información.
+var loginForgotBtn = $("loginForgot");
+if (loginForgotBtn) {
+  loginForgotBtn.addEventListener("click", function () {
+    var email = ($("loginEmail") && $("loginEmail").value || "").trim();
+    var err = $("loginError");
+    if (!email) {
+      if (err) { err.textContent = "Escribe tu correo arriba y vuelve a pulsar el enlace."; err.className = "bad hint"; }
+      return;
+    }
+    loginForgotBtn.disabled = true;
+    sendPasswordResetEmail(auth, email).then(function () {
+      if (err) { err.textContent = "Si " + email + " tiene una cuenta, te enviamos un enlace para restablecer la contraseña. Revisa tu bandeja de entrada (y la de spam)."; err.className = "ok hint"; }
+    }, function (e3) {
+      if (e3 && e3.code === "auth/invalid-email") {
+        if (err) { err.textContent = "Correo electrónico no válido."; err.className = "bad hint"; }
+      } else {
+        if (err) { err.textContent = "Si " + email + " tiene una cuenta, te enviamos un enlace para restablecer la contraseña. Revisa tu bandeja de entrada (y la de spam)."; err.className = "ok hint"; }
+      }
+    }).finally(function () {
+      loginForgotBtn.disabled = false;
     });
   });
 }
