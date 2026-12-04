@@ -1240,8 +1240,8 @@ async function pkErp(R){var hi=-1;R.forEach(function(r,i){if(hi<0&&r.some(functi
  var nb=ord.filter(function(p){return!inM(p)}).sort();if(nb.length){SB("No cargué el pedido: "+nb.length+" código(s) no están en el maestro de artículos: "+nb.slice(0,30).join(", ")+".");return true}
  var nl=n.toLowerCase();if(Object.keys(PK).some(function(k){return String(PK[k].n).toLowerCase()==nl})||Object.keys(RT).some(function(k){return String(RT[k].n).toLowerCase()==nl})){SB("El pedido "+n+" ya existe, no se cargó.","bad");return true}
  var up=loc().slice(0,19),id="PK"+Date.now().toString(36).toUpperCase(),sm=ord.reduce(function(a,c){return a+M[c]},0),lib=fe?fe+"T"+up.slice(11,16):up;
- await retry(function(){return db.doc("picking/"+id).set(rfz({n:n,g:"",cl:cl,c:"",ad:ad,ct:ct,lib:lib,f:fe||up.slice(0,10),by:UID,t:up,as:"n:"+pk,src:"xls",L:ord.map(function(p){return{p:p,q:M[p],ok:0}})}))});
- say("Pedido "+n+" cargado: "+ord.length+" código(s), "+sm+" unidades · picker "+pk+".","ok");ALR(true,"Pedido "+n+" cargado: "+ord.length+" códigos, "+sm+" unidades. Picker: "+pk+".");
+ await retry(function(){return db.doc("picking/"+id).set(rfz({n:n,g:"",cl:cl,c:"",ad:ad,ct:ct,lib:lib,f:fe||up.slice(0,10),by:UID,t:up,as:pk,src:"xls",L:ord.map(function(p){return{p:p,q:M[p],ok:0}})}))});
+ say("Pedido "+n+" cargado: "+ord.length+" código(s), "+sm+" unidades · picker "+pkName(pk)+".","ok");ALR(true,"Pedido "+n+" cargado: "+ord.length+" códigos, "+sm+" unidades. Picker: "+pkName(pk)+".");
  var tr=0,iv=setInterval(function(){tr++;if(PK[id]){clearInterval(iv);try{pkSheet(id)}catch(x){}}else if(tr>12)clearInterval(iv)},400);return true}
 function pdfLib(){return window.pdfjsLib?Promise.resolve():new Promise(function(ok,ko){var s=document.createElement("script");s.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";s.onload=function(){pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";ok()};s.onerror=function(){ko(new Error("No se pudo cargar el lector de PDF."))};document.head.appendChild(s)})}
 $("pkp").onchange=function(){var f=this.files[0];if(!f)return;var r=new FileReader();r.onload=function(e){run(async function(){if(!SUP)return;var pk=$("pkpb").value;if(!pk){SB("Elige primero el picker del pedido y vuelve a subir el PDF.");return}
@@ -1255,27 +1255,40 @@ $("pkp").onchange=function(){var f=this.files[0];if(!f)return;var r=new FileRead
    var nb2=ord2.filter(function(p){return!inM(p)}).sort();if(nb2.length){SB("No cargué la transferencia: "+nb2.length+" código(s) no están en el maestro de artículos: "+nb2.slice(0,30).join(", ")+".");return}
    var n2="TRF"+tn,nl2=n2.toLowerCase();if(Object.keys(PK).some(function(k){return String(PK[k].n).toLowerCase()==nl2})||Object.keys(RT).some(function(k){return String(RT[k].n).toLowerCase()==nl2})){SB("La transferencia "+n2+" ya existe, no se cargó.","bad");return}
    var up2=loc().slice(0,19),lib2=fe2&&hh2?fe2+"T"+hh2:(fe2?fe2+"T"+up2.slice(11,16):up2),id2="PK"+Date.now().toString(36).toUpperCase();
-   await retry(function(){return db.doc("picking/"+id2).set(rfz({n:n2,g:"",cl:dst,c:"",ad:org?("Origen: "+org):"",ct:trp,lib:lib2,f:fe2||lib2.slice(0,10),by:UID,t:up2,as:"n:"+pk,src:"transfer",L:ord2.map(function(p){return{p:p,q:M2[p],ok:0}})}))});
-   say("Transferencia "+n2+" cargada: "+ord2.length+" código(s), "+sm2+" unidades · picker "+pk+".","ok");ALR(true,"Transferencia "+n2+" cargada: "+ord2.length+" códigos, "+sm2+" unidades. Picker: "+pk+".");
+   await retry(function(){return db.doc("picking/"+id2).set(rfz({n:n2,g:"",cl:dst,c:"",ad:org?("Origen: "+org):"",ct:trp,lib:lib2,f:fe2||lib2.slice(0,10),by:UID,t:up2,as:pk,src:"transfer",L:ord2.map(function(p){return{p:p,q:M2[p],ok:0}})}))});
+   say("Transferencia "+n2+" cargada: "+ord2.length+" código(s), "+sm2+" unidades · picker "+pkName(pk)+".","ok");ALR(true,"Transferencia "+n2+" cargada: "+ord2.length+" códigos, "+sm2+" unidades. Picker: "+pkName(pk)+".");
    var tr2=0,iv2=setInterval(function(){tr2++;if(PK[id2]){clearInterval(iv2);try{pkSheet(id2)}catch(x){}}else if(tr2>12)clearInterval(iv2)},400);return
   }
-  if(rows.some(function(s){return/PRESUPUESTO\s*N[°º]?\s*:/i.test(s)})){
+  if(rows.some(function(s){return/Presupuesto\s*N?[°º]?\s*:/i.test(s)})){
+   // Hay (al menos) dos plantillas distintas de "Presupuesto" en uso, con
+   // columnas distintas; se intenta leer cada fila con la primera que
+   // calce:
+   //  (a) "CLIENTE: ... PRESUPUESTO N°: ..." / tabla Código Descripción
+   //      Cant. Valor-Unitario Dto% IVA Valor-Total
+   //  (b) "Presupuesto: ... Fecha: ..." / "Cliente: ... CEDULA|RUC: ..." /
+   //      tabla Item [U.M.] Ref.+Descripción Cant. Precio Importe $
+   // En (b) una descripción larga puede envolver a una fila aparte (sin
+   // números): esa fila de continuación simplemente no calza con ningún
+   // patrón de abajo y se ignora sola, sin necesidad de unirla a la
+   // anterior (cantidad/precio ya vienen en la primera línea del ítem).
    var n3="",cl3="",fe3="",M3={},ord3=[];
-   rows.forEach(function(s){var m3;
-    if(!n3&&(m3=s.match(/PRESUPUESTO\s*N[°º]?:\s*(\S+)/i)))n3=m3[1];
-    if(!cl3&&(m3=s.match(/CLIENTE:\s*(.+?)\s+PRESUPUESTO\b/i)))cl3=m3[1].trim();
+   rows.forEach(function(s){var m3,c3,q3;
+    if(!n3&&(m3=s.match(/Presupuesto\s*N?[°º]?:\s*(\S+)/i)))n3=m3[1];
+    if(!cl3&&(m3=s.match(/Cliente:\s*(.+?)(?:\s+(?:PRESUPUESTO|RUC|C[EÉ]DULA)\b|$)/i)))cl3=m3[1].trim();
     if(!fe3&&(m3=s.match(/FECHA:\s*(\d\d)-(\d\d)-(\d{4})/i)))fe3=m3[3]+"-"+m3[2]+"-"+m3[1];
     if(m3=s.match(/^(\S+)\s+.+?\s+(\d+(?:[.,]\d+)?)\s+\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?%\s+\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?\s*$/)){
-     var c3=m3[1].toUpperCase(),q3=Math.round(parseFloat(m3[2].replace(",",".")));
-     if(q3>0&&!/^T\d+$/.test(c3)){if(!(c3 in M3)){M3[c3]=0;ord3.push(c3)}M3[c3]+=q3}
+     c3=m3[1].toUpperCase();q3=Math.round(parseFloat(m3[2].replace(",",".")));
+    }else if(m3=s.match(/^\d+\s+(?:[A-Z]{1,4}\s+)?(\S+)\s+.+?\s+(\d+(?:[.,]\d+)?)\s+\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?\s*\$\s*$/)){
+     c3=m3[1].toUpperCase();q3=Math.round(parseFloat(m3[2].replace(",",".")));
     }
+    if(c3&&q3>0&&!/^T\d+$/.test(c3)){if(!(c3 in M3)){M3[c3]=0;ord3.push(c3)}M3[c3]+=q3}
    });
    if(!n3||!cl3||!ord3.length){SB("No pude leer el presupuesto del PDF. Falta: "+[!n3?"número de presupuesto":"",!cl3?"cliente":"",!ord3.length?"líneas de productos":""].filter(Boolean).join(", ")+". Pásame ese PDF para ajustar la lectura.");return}
    var nb3=ord3.filter(function(p){return!inM(p)}).sort();if(nb3.length){SB("No cargué el presupuesto: "+nb3.length+" código(s) no están en el maestro de artículos: "+nb3.slice(0,30).join(", ")+".");return}
    var nl3=n3.toLowerCase();if(Object.keys(PK).some(function(k){return String(PK[k].n).toLowerCase()==nl3})||Object.keys(RT).some(function(k){return String(RT[k].n).toLowerCase()==nl3})){SB("El presupuesto "+n3+" ya existe, no se cargó.","bad");return}
    var up3=loc().slice(0,19),id3="PK"+Date.now().toString(36).toUpperCase(),lib3=fe3?fe3+"T"+up3.slice(11,16):up3,sm3=ord3.reduce(function(a,c){return a+M3[c]},0);
-   await retry(function(){return db.doc("picking/"+id3).set(rfz({n:n3,g:"",cl:cl3,c:"",ad:"",ct:"",lib:lib3,f:fe3||up3.slice(0,10),by:UID,t:up3,as:"n:"+pk,src:"presupuesto",L:ord3.map(function(p){return{p:p,q:M3[p],ok:0}})}))});
-   say("Presupuesto "+n3+" cargado: "+ord3.length+" código(s), "+sm3+" unidades · picker "+pk+".","ok");ALR(true,"Presupuesto "+n3+" cargado: "+ord3.length+" códigos, "+sm3+" unidades. Picker: "+pk+".");
+   await retry(function(){return db.doc("picking/"+id3).set(rfz({n:n3,g:"",cl:cl3,c:"",ad:"",ct:"",lib:lib3,f:fe3||up3.slice(0,10),by:UID,t:up3,as:pk,src:"presupuesto",L:ord3.map(function(p){return{p:p,q:M3[p],ok:0}})}))});
+   say("Presupuesto "+n3+" cargado: "+ord3.length+" código(s), "+sm3+" unidades · picker "+pkName(pk)+".","ok");ALR(true,"Presupuesto "+n3+" cargado: "+ord3.length+" códigos, "+sm3+" unidades. Picker: "+pkName(pk)+".");
    var tr3=0,iv3=setInterval(function(){tr3++;if(PK[id3]){clearInterval(iv3);try{pkSheet(id3)}catch(x){}}else if(tr3>12)clearInterval(iv3)},400);return
   }
   var n="",cl="",ad="",ct="",fe="",tp=0,M={},ord=[],pend=null,add=function(c,q){c=c.toUpperCase();q=Math.round(parseFloat(String(q).replace(",",".")));if(!(q>0))return;if(!(c in M)){M[c]=0;ord.push(c)}M[c]+=q};
@@ -1287,8 +1300,8 @@ $("pkp").onchange=function(){var f=this.files[0];if(!f)return;var r=new FileRead
   var nb=ord.filter(function(p){return!inM(p)}).sort();if(nb.length){SB("No cargué el pedido: "+nb.length+" código(s) no están en el maestro de artículos: "+nb.slice(0,30).join(", ")+".");return}
   var nl=n.toLowerCase();if(Object.keys(PK).some(function(k){return String(PK[k].n).toLowerCase()==nl})||Object.keys(RT).some(function(k){return String(RT[k].n).toLowerCase()==nl})){SB("El pedido "+n+" ya existe, no se cargó.","bad");return}
   var cm=ad.match(/([A-ZÁÉÍÓÚÑ ]+?)\s*\([^)]*\)\s*$/),up=loc().slice(0,19),id="PK"+Date.now().toString(36).toUpperCase(),lib=fe?fe+"T"+up.slice(11,16):up;
-  await retry(function(){return db.doc("picking/"+id).set(rfz({n:n,g:"",cl:cl,c:cm?cm[1].trim():"",ad:ad,ct:ct,lib:lib,f:fe||up.slice(0,10),by:UID,t:up,as:"n:"+pk,src:"pdf",L:ord.map(function(p){return{p:p,q:M[p],ok:0}})}))});
-  say("Pedido "+n+" cargado: "+ord.length+" código(s), "+sm+" unidades · picker "+pk+".","ok");ALR(true,"Pedido "+n+" cargado: "+ord.length+" códigos, "+sm+" unidades. Picker: "+pk+".");
+  await retry(function(){return db.doc("picking/"+id).set(rfz({n:n,g:"",cl:cl,c:cm?cm[1].trim():"",ad:ad,ct:ct,lib:lib,f:fe||up.slice(0,10),by:UID,t:up,as:pk,src:"pdf",L:ord.map(function(p){return{p:p,q:M[p],ok:0}})}))});
+  say("Pedido "+n+" cargado: "+ord.length+" código(s), "+sm+" unidades · picker "+pkName(pk)+".","ok");ALR(true,"Pedido "+n+" cargado: "+ord.length+" códigos, "+sm+" unidades. Picker: "+pkName(pk)+".");
   var tr=0,iv=setInterval(function(){tr++;if(PK[id]){clearInterval(iv);try{pkSheet(id)}catch(x){}}else if(tr>12)clearInterval(iv)},400)})};r.readAsArrayBuffer(f);this.value=""};
 $("pkl").onchange=function(e){var t=e.target;
  if(t.classList.contains("pkby")){PKBY[t.dataset.id+"|"+t.dataset.i]=t.value;return}
